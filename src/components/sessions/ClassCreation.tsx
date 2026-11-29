@@ -1,6 +1,10 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react"; 
+import {
+  REALTIME_MODEL_OPTIONS, LIVE_MODEL_OPTIONS, DEFAULT_REALTIME_MODEL, isLiveModel,
+  voicesFor, voiceForModel, hasVoiceSample, voiceLabel,
+} from "@/lib/voiceEngines";
 import { useRouter, useSearchParams } from "next/navigation"; 
 import { ClassDetails } from "@/types/types"; 
 import { useAuth } from "@/contexts/AuthContext"; 
@@ -44,13 +48,7 @@ function CollapsibleSection({ title, isOpen, onToggle, children }: CollapsibleSe
 } 
 
 
-// Realtime voice models a professor can pick; must match APPROVED_REALTIME_MODELS in the
-// backend and REALTIME_MODEL_OPTIONS in AISettings.tsx
-const REALTIME_MODEL_OPTIONS = [
-  { value: "gpt-realtime-2.1", label: "GPT Realtime 2.1 (default)" },
-  { value: "gpt-realtime-2.1-mini", label: "GPT Realtime 2.1 Mini" },
-];
-const DEFAULT_REALTIME_MODEL = "gpt-realtime-2.1";
+// Model and voice options (Realtime + GPT-Live) live in src/lib/voiceEngines.ts
 
 export default function ClassCreation() {
   const router = useRouter();
@@ -204,6 +202,16 @@ export default function ClassCreation() {
   const [showAdvancedTools, setShowAdvancedTools] = useState(false);
 
   const audioPlayerRef = useRef<HTMLAudioElement>(null);
+  // Switching between Realtime and GPT-Live: keep the voice if the new engine has it.
+  useEffect(() => {
+    setClassDetails((prev) => {
+      const voice = voiceForModel(prev.assistant_parameters.model, prev.assistant_parameters.voice);
+      return voice === prev.assistant_parameters.voice
+        ? prev
+        : { ...prev, assistant_parameters: { ...prev.assistant_parameters, voice } };
+    });
+  }, [classDetails.assistant_parameters.model]);
+
   const [currentlyPlayingVoice, setCurrentlyPlayingVoice] = useState<
     string | null
   >(null);
@@ -755,12 +763,27 @@ export default function ClassCreation() {
                   onChange={handleInputChange}
                   className="w-full input-style"
                 >
-                  {REALTIME_MODEL_OPTIONS.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
+                  <optgroup label="Realtime">
+                    {REALTIME_MODEL_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="GPT-Live">
+                    {LIVE_MODEL_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </optgroup>
                 </select>
+                {isLiveModel(classDetails.assistant_parameters.model) && (
+                  <p className="mt-1 text-xs text-gray-500">
+                    GPT-Live: listens and speaks at the same time. Slides move when the student asks or when the
+                    assistant says a fixed cue. Temperature and turn detection don&apos;t apply.
+                  </p>
+                )}
               </div>
 
               <div>
@@ -778,18 +801,18 @@ export default function ClassCreation() {
                     onChange={handleInputChange}
                     className="flex-grow input-style"
                   >
-                    {["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"].map(
-                      (v) => (
-                        <option key={v} value={v}>
-                          {v.charAt(0).toUpperCase() + v.slice(1)}
-                        </option>
-                      )
-                    )}
+                    {voicesFor(classDetails.assistant_parameters.model).map((v) => (
+                      <option key={v} value={v}>
+                        {voiceLabel(v)}
+                      </option>
+                    ))}
                   </select>
                   <button
                     type="button"
                     onClick={() => playVoiceSample(classDetails.assistant_parameters.voice)}
-                    className="p-2 border border-gray-300 rounded-lg hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    disabled={!hasVoiceSample(classDetails.assistant_parameters.voice)}
+                    title={hasVoiceSample(classDetails.assistant_parameters.voice) ? undefined : "No sample for this voice"}
+                    className="p-2 border border-gray-300 rounded-lg hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-40"
                     aria-label={`Preview voice ${classDetails.assistant_parameters.voice}`}
                   >
                     {currentlyPlayingVoice === classDetails.assistant_parameters.voice ? (

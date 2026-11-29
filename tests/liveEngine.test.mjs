@@ -1,0 +1,292 @@
+// Run: node --test tests/liveEngine.test.mjs  (Node >= 23.6: TS type stripping)
+import test, { mock } from "node:test";
+import assert from "node:assert/strict";
+import { UnmuteGate } from "../src/lib/live/unmuteGate.ts";
+import { SpeakingGate, rmsOf } from "../src/lib/live/speaking.ts";
+import { buildSlideContext, buildSlideChangeInstruction } from "../src/lib/live/slideContext.ts";
+import { LiveTeachingController } from "../src/lib/live/liveController.ts";
+
+// ---------------------------------------------------------------- fake clock + timers
+function clock() {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const c = { t: 1000 };
+  c.now = () => c.t;
+  c.advance = (ms) => { c.t += ms; mock.timers.tick(ms); };
+  return c;
+}
+test.afterEach(() => mock.timers.reset());
+
+// ---------------------------------------------------------------- UnmuteGate
+function gate(c, events) {
+  return new UnmuteGate({
+    silenceMs: 250, fallbackMs: 2000, now: c.now,
+    setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (h) => clearTimeout(h),
+    onUnmute: (reason, info) => events.push({ reason, ...info }),
+  });
+}
+
+test("unmute needs the ack AND 250 ms of silence after it", () => {
+  const c = clock(); const ev = []; const g = gate(c, ev);
+  g.start("e1", true);               // assistant was speaking
+  assert.equal(g.muted, true);
+  c.advance(300); g.onSpeaking(false); // old utterance stops
+  c.advance(300); g.tick();
+  assert.equal(ev.length, 0, "no ack yet");
+  g.onAck("other", 50); assert.equal(ev.length, 0, "ack for another event is ignored");
+  g.onAck("e1", 900);                 // ack arrives; silence must now last 250 ms after it
+  c.advance(100); g.tick(); assert.equal(ev.length, 0);
+  c.advance(160); g.tick();
+  assert.deepEqual(ev.map((e) => e.reason), ["ack+silence"]);
+  assert.equal(g.muted, false);
+});
+
+test("sound after the ack restarts the silence wait", () => {
+  const c = clock(); const ev = []; const g = gate(c, ev);
+  g.start("e1", false);
+  g.onAck("e1", 10);
+  c.advance(100); g.onSpeaking(true);   // still the old utterance
+  c.advance(400); g.tick(); assert.equal(ev.length, 0);
+  g.onSpeaking(false);
+  c.advance(260); g.tick();
+  assert.equal(ev[0].reason, "ack+silence");
+});
+
+test("fallback unmutes after 2000 ms and is reported", () => {
+  const c = clock(); const ev = []; const g = gate(c, ev);
+  g.start("e1", true);
+  c.advance(1999); assert.equal(ev.length, 0);
+  c.advance(1);
+  assert.equal(ev[0].reason, "fallback");
+  assert.equal(ev[0].ackAfterMs, null);
+});
+
+test("a new slide change restarts the cycle; only the latest ack counts", () => {
+  const c = clock(); const ev = []; const g = gate(c, ev);
+  g.start("e1", false);
+  c.advance(500); g.start("e2", false);
+  g.onAck("e1", 5); c.advance(300); g.tick();
+  assert.equal(ev.length, 0);
+  g.onAck("e2", 6); c.advance(260); g.tick();
+  assert.equal(ev.length, 1);
+  c.advance(3000); assert.equal(ev.length, 1, "old fallback timer was cleared");
+});
+
+test("stale output deltas are dropped while muted and before the ack end_ms", () => {
+  const c = clock(); const ev = []; const g = gate(c, ev);
+  g.start("e1", false);
+  assert.equal(g.shouldDropOutput(9999), true);
+  g.onAck("e1", 5000); c.advance(300); g.tick();
+  assert.equal(g.muted, false);
+  assert.equal(g.shouldDropOutput(4000), true);
+  assert.equal(g.shouldDropOutput(5000), false);
+  assert.equal(g.shouldDropOutput(undefined), false);
+});
+
+// ---------------------------------------------------------------- SpeakingGate
+test("speaking gate ignores clicks and short gaps", () => {
+  const s = new SpeakingGate({ threshold: 0.01, onMs: 60, offMs: 250 });
+  assert.equal(s.feed(0.05, 0), null);
+  assert.equal(s.feed(0.0, 20), null);        // 20 ms click
+  assert.equal(s.feed(0.05, 40), null);
+  assert.equal(s.feed(0.05, 100), true);      // 60 ms of sound
+  assert.equal(s.feed(0.0, 120), null);
+  assert.equal(s.feed(0.05, 200), null);      // 80 ms gap: still speaking
+  assert.equal(s.feed(0.0, 220), null);
+  assert.equal(s.feed(0.0, 470), false);      // 250 ms silence
+});
+
+test("rmsOf", () => {
+  assert.equal(rmsOf(new Float32Array([0, 0])), 0);
+  assert.ok(Math.abs(rmsOf(new Float32Array([0.5, -0.5])) - 0.5) < 1e-9);
+});
+
+// ---------------------------------------------------------------- slide context
+const SLIDES = [
+  { title: "Intro", content: "Plants make food. ".repeat(300) },
+  { title: "Chloroplasts", content: "Where it happens." },
+  { title: "Light reactions", content: "ATP and NADPH." },
+];
+
+test("slide context stays under the cap and previews the next slide", () => {
+  const s = buildSlideContext(SLIDES, 0, null, "start", 1800);
+  assert.ok(s.length <= 1800, String(s.length));
+  assert.match(s, /^Current slide: 1 of 3 \(the class started\)\. Title: "Intro"\./);
+  assert.match(s, /Next slide 2: "Chloroplasts": Where it happens\./);
+  const last = buildSlideContext(SLIDES, 2, 1, "assistant");
+  assert.match(last, /changed from slide 2 because you announced it/);
+  assert.match(last, /This is the last slide\.$/);
+  assert.match(buildSlideChangeInstruction(SLIDES, 1), /^Stop\. The student moved to slide 2: "Chloroplasts"/);
+});
+
+// ---------------------------------------------------------------- controller
+function harness(c, tuning = {}) {
+  const h = {
+    sent: [], sideband: [], slide: 0, applied: [], muted: [], stops: 0, lips: [], caps: [],
+    errors: [], logs: [], speaking: [], started: null, closed: null, dcOpen: true, sidebandResult: null,
+  };
+  const hooks = {
+    sendDataChannel: (e) => { if (!h.dcOpen) return false; h.sent.push(e); return true; },
+    sendSideband: async (e) => { h.sideband.push(e); return h.sidebandResult ?? { acked: true, events: [] }; },
+    slides: () => SLIDES,
+    currentSlide: () => h.slide,
+    applySlide: (t, src) => { h.applied.push([t, src]); h.slide = t; },
+    setOutputMuted: (m) => h.muted.push(m),
+    stopAvatar: () => { h.stops += 1; },
+    assistantCaption: (d, id, isNew) => h.caps.push(["a", d, id, isNew]),
+    userCaption: (d, id, isNew) => h.caps.push(["u", d, id, isNew]),
+    assistantLipsync: (d) => h.lips.push(d),
+    speakingChanged: (who, s) => h.speaking.push([who, s]),
+    sessionStarted: (i) => { h.started = i; },
+    sessionClosed: (i) => { h.closed = i; },
+    error: (m) => h.errors.push(m),
+    log: (m) => h.logs.push(m),
+  };
+  h.ctl = new LiveTeachingController(hooks, tuning, c.now);
+  h.start = () => h.ctl.handleEvent({ type: "session.started", session: { id: "live_1", model: "gpt-live-1.1", expires_at: 2e9 } });
+  h.types = () => h.sent.map((e) => e.type);
+  return h;
+}
+
+test("appends wait for session.started, then the start context goes first", () => {
+  const c = clock(); const h = harness(c);
+  h.ctl.append("session.thinking.append", null, "early");
+  assert.equal(h.sent.length, 0);
+  h.start();
+  assert.equal(h.started.id, "live_1");
+  assert.deepEqual(h.types(), ["session.thinking.append", "session.thinking.append"]);
+  assert.match(h.sent[0].content, /^Current slide: 1 of 3/);
+  assert.equal(h.sent[1].content, "early");
+  for (const e of h.sent) { assert.equal(e.delegation_id, null); assert.ok(e.event_id); }
+});
+
+test("matcher A moves the slide locally and sends context (no instructions, no mute)", () => {
+  const c = clock(); const h = harness(c); h.start(); h.sent.length = 0;
+  h.ctl.handleEvent({ type: "session.input_transcript.delta", delta: "can we go to the next slide", start_ms: 1, end_ms: 2 });
+  assert.deepEqual(h.applied, [[1, "student"]]);
+  assert.deepEqual(h.types(), ["session.thinking.append"]);
+  assert.match(h.sent[0].content, /changed from slide 1 because the student asked/);
+  assert.deepEqual(h.muted, []);
+});
+
+test("assistant cue B moves; the cue right after a student command is suppressed", () => {
+  const c = clock(); const h = harness(c); h.start();
+  h.ctl.handleEvent({ type: "session.input_transcript.delta", delta: "next slide please" });
+  c.advance(1000);
+  h.ctl.handleEvent({ type: "session.output_transcript.delta", delta: "Sure! Let's move to the next slide.", start_ms: 10 });
+  assert.deepEqual(h.applied, [[1, "student"]], "no double move");
+  c.advance(5000);
+  h.ctl.handleEvent({ type: "session.output_transcript.delta", delta: " Great. Let's move to the next slide.", start_ms: 20 });
+  assert.deepEqual(h.applied, [[1, "student"], [2, "assistant"]]);
+});
+
+test("goto with a trailing number resolves on the flush pause", () => {
+  const c = clock(); const h = harness(c); h.start();
+  h.ctl.handleEvent({ type: "session.input_transcript.delta", delta: "go to slide 3" });
+  assert.deepEqual(h.applied, []);
+  c.advance(400);
+  assert.deepEqual(h.applied, [[2, "student"]]);
+});
+
+test("manual slide change: mute, stop avatar, instructions + context, unmute on ack+silence", () => {
+  const c = clock(); const h = harness(c); h.start(); h.sent.length = 0;
+  h.ctl.onRemoteRms(0.2, 0); h.ctl.onRemoteRms(0.2, 100);       // assistant speaking
+  assert.deepEqual(h.speaking.at(-1), ["assistant", true]);
+  h.ctl.manualSlideChange(1, 0, "button");
+  assert.deepEqual(h.muted, [true]);
+  assert.ok(h.stops >= 1);
+  assert.deepEqual(h.types(), ["session.instructions.append", "session.thinking.append"]);
+  assert.match(h.sent[0].content, /^Stop\. The student moved to slide 2/);
+  // stale speech is dropped and never moves slides
+  h.ctl.handleEvent({ type: "session.output_transcript.delta", delta: "Let's move to the next slide.", start_ms: 50 });
+  assert.equal(h.caps.length, 0);
+  assert.deepEqual(h.applied, []);
+  // ack, then silence >= 250 ms after it
+  h.ctl.handleEvent({ type: "session.instructions.appended", client_event_id: h.sent[0].event_id, start_ms: 100, end_ms: 400 });
+  h.ctl.onRemoteRms(0, 200); c.advance(100); h.ctl.onRemoteRms(0, 460);  // speaking -> false (250 ms)
+  c.advance(260); h.ctl.onRemoteRms(0, 720);
+  assert.deepEqual(h.muted, [true, false]);
+  assert.ok(h.logs.some((l) => l.startsWith("unmute (ack+silence)")), h.logs.join("\n"));
+});
+
+test("manual slide change falls back to unmute after 2000 ms", () => {
+  const c = clock(); const h = harness(c); h.start();
+  h.ctl.manualSlideChange(1, 0);
+  c.advance(2000);
+  assert.deepEqual(h.muted, [true, false]);
+  assert.ok(h.logs.some((l) => l.startsWith("unmute fallback fired")));
+});
+
+test("client delegation is answered with one silent append carrying its id", () => {
+  const c = clock(); const h = harness(c); h.start(); h.sent.length = 0;
+  h.ctl.handleEvent({ type: "session.delegation.created", offset_ms: 5, delegation: { id: "del_1", type: "delegation", target: "client" } });
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0].type, "session.thinking.append");
+  assert.equal(h.sent[0].delegation_id, "del_1");
+  assert.match(h.sent[0].content, /No app lookup/);
+});
+
+test("a data-channel rejection switches appends to the sideband and resends once", async () => {
+  const c = clock(); const h = harness(c); h.start();
+  const first = h.sent[0];
+  h.ctl.handleEvent({ type: "error", error: { code: "event_not_allowed", message: "nope", client_event_id: first.event_id } });
+  assert.equal(h.ctl.appendTransport, "sideband");
+  assert.equal(h.sideband.length, 1);
+  assert.equal(h.sideband[0].event_id, first.event_id);
+  h.ctl.append("session.thinking.append", null, "later");
+  assert.equal(h.sideband.length, 2, "later appends go to the sideband");
+  assert.equal(h.errors.length, 0);
+});
+
+test("errors not tied to an append are surfaced", () => {
+  const c = clock(); const h = harness(c); h.start();
+  h.ctl.handleEvent({ type: "error", error: { code: "immutable_field_update", message: "no" } });
+  assert.deepEqual(h.errors, ["immutable_field_update: no"]);
+});
+
+test("lip-sync waits for audible speech, captions don't", () => {
+  const c = clock(); const h = harness(c); h.start();
+  h.ctl.onRemoteRms(0, 0);                         // detector active, silent
+  h.ctl.handleEvent({ type: "session.output_transcript.delta", delta: "Hello there", start_ms: 1 });
+  assert.equal(h.caps.length, 1);
+  assert.deepEqual(h.lips, []);
+  h.ctl.onRemoteRms(0.3, 10); h.ctl.onRemoteRms(0.3, 80);
+  assert.deepEqual(h.lips, ["Hello there"]);
+  h.ctl.handleEvent({ type: "session.output_transcript.delta", delta: " again", start_ms: 2 });
+  assert.deepEqual(h.lips, ["Hello there", " again"]);
+});
+
+test("without a detector, lip-sync passes straight through", () => {
+  const c = clock(); const h = harness(c); h.start();
+  h.ctl.handleEvent({ type: "session.output_transcript.delta", delta: "Hi", start_ms: 1 });
+  assert.deepEqual(h.lips, ["Hi"]);
+});
+
+test("caption turns: new line on speaker change or long gap", () => {
+  const c = clock(); const h = harness(c); h.start();
+  h.ctl.handleEvent({ type: "session.output_transcript.delta", delta: "A", start_ms: 1 });
+  h.ctl.handleEvent({ type: "session.output_transcript.delta", delta: "B", start_ms: 2 });
+  h.ctl.handleEvent({ type: "session.input_transcript.delta", delta: "C" });
+  c.advance(2000);
+  h.ctl.handleEvent({ type: "session.input_transcript.delta", delta: "D" });
+  const ids = h.caps.map((x) => [x[2], x[3]]);
+  assert.equal(ids[0][1], true); assert.equal(ids[1][1], false); assert.equal(ids[0][0], ids[1][0]);
+  assert.equal(ids[2][1], true); assert.equal(ids[3][1], true); assert.notEqual(ids[2][0], ids[3][0]);
+});
+
+test("close sends session.close and resolves on session.closed", async () => {
+  const c = clock(); const h = harness(c); h.start();
+  const p = h.ctl.close();
+  assert.equal(h.sent.at(-1).type, "session.close");
+  h.ctl.handleEvent({ type: "session.closed", reason: "close_requested", usage: { seconds: 42 } });
+  const r = await p;
+  assert.deepEqual(r, { closed: true, reason: "close_requested", usage: { seconds: 42 } });
+  assert.deepEqual(h.closed, { reason: "close_requested", usage: { seconds: 42 }, requested: true });
+});
+
+test("close times out after 15 s without session.closed", async () => {
+  const c = clock(); const h = harness(c); h.start();
+  const p = h.ctl.close();
+  c.advance(15000);
+  const r = await p;
+  assert.equal(r.closed, false);
+});

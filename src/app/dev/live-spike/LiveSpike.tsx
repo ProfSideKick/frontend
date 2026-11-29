@@ -109,7 +109,7 @@ export default function LiveSpike() {
     const started = now();
     log("send", `[sideband] ${String(event.type)}`, event);
     try {
-      const r = await fetch(config.getApiUrl(`/api/session/live/${encodeURIComponent(sid)}/sideband`), {
+      const r = await fetch(config.getApiUrl(`/api/session/live-spike/${encodeURIComponent(sid)}/sideband`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ event, wait_seconds: 5 }),
@@ -307,7 +307,7 @@ export default function LiveSpike() {
       log("timing", `ICE gathering ${Math.round(now() - iceStart)}ms (state=${pc.iceGatheringState})`);
 
       const reqStart = now();
-      const r = await fetch(config.getApiUrl("/api/session/live/connect"), {
+      const r = await fetch(config.getApiUrl("/api/session/live-spike/connect"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -386,7 +386,7 @@ export default function LiveSpike() {
     <div className="min-h-screen bg-white p-4 text-sm text-gray-900">
       <h1 className="text-lg font-semibold">GPT-Live spike (dev only)</h1>
       <p className="mb-3 text-xs text-gray-600">
-        Backend: {config.getApiUrl("/api/session/live/connect")} · Each session is billed (15 s at start, then per minute). Keep it short and press Close.
+        Backend: {config.getApiUrl("/api/session/live-spike/connect")} · Each session is billed (15 s at start, then per minute). Keep it short and press Close.
       </p>
 
       <div className="grid gap-4 md:grid-cols-2">

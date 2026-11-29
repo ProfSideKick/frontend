@@ -4,6 +4,10 @@ import React, { useState, useEffect } from 'react';
 import { config } from '@/lib/config';
 import { useAuth } from '@/contexts/AuthContext';
 import PromptLibrary from './PromptLibrary';
+import {
+  REALTIME_MODEL_OPTIONS, LIVE_MODEL_OPTIONS, DEFAULT_REALTIME_MODEL, isKnownModel, isLiveModel,
+  voicesFor, voiceForModel, hasVoiceSample, voiceLabel,
+} from '@/lib/voiceEngines';
 
 interface CollapsibleSectionProps {
   title: string;
@@ -41,12 +45,7 @@ interface AISettingsProps {
   onSaved?: () => void;
 }
 
-// Realtime voice models a professor can pick; must match APPROVED_REALTIME_MODELS in the backend
-const REALTIME_MODEL_OPTIONS = [
-  { value: "gpt-realtime-2.1", label: "GPT Realtime 2.1 (default)" },
-  { value: "gpt-realtime-2.1-mini", label: "GPT Realtime 2.1 Mini" },
-];
-const DEFAULT_REALTIME_MODEL = "gpt-realtime-2.1";
+// Model and voice options live in src/lib/voiceEngines.ts (Realtime + GPT-Live)
 
 export default function AISettings({ sessionId, onClose, onSaved }: AISettingsProps) {
   const { token } = useAuth();
@@ -117,6 +116,14 @@ export default function AISettings({ sessionId, onClose, onSaved }: AISettingsPr
     fetchSessionSettings();
   }, [sessionId]);
 
+  // Switching between Realtime and GPT-Live: keep the voice if the new engine has it.
+  useEffect(() => {
+    setSettings(prev => {
+      const voice = voiceForModel(prev.model, prev.voice);
+      return voice === prev.voice ? prev : { ...prev, voice };
+    });
+  }, [settings.model]);
+
   const fetchSessionSettings = async () => {
     try {
       const response = await fetch(config.getApiUrl(`/api/sessions/${sessionId}`));
@@ -153,12 +160,12 @@ export default function AISettings({ sessionId, onClose, onSaved }: AISettingsPr
             }
           }
           
+          // Old sessions may store retired model names; show (and save) the default instead
+          const loadedModel = isKnownModel(params.model) ? params.model : DEFAULT_REALTIME_MODEL;
           setSettings({
             ...params,
-            // Old sessions may store retired model names; show (and save) the default instead
-            model: REALTIME_MODEL_OPTIONS.some((o) => o.value === params.model)
-              ? params.model
-              : DEFAULT_REALTIME_MODEL,
+            model: loadedModel,
+            voice: voiceForModel(loadedModel, params.voice),
             user_instructions: userInstructions,
             core_instructions: coreInstructions
           });
@@ -316,10 +323,23 @@ export default function AISettings({ sessionId, onClose, onSaved }: AISettingsPr
                 onChange={handleInputChange}
                 className="w-full p-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
               >
-                {REALTIME_MODEL_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>{o.label}</option>
-                ))}
+                <optgroup label="Realtime">
+                  {REALTIME_MODEL_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>{o.label}</option>
+                  ))}
+                </optgroup>
+                <optgroup label="GPT-Live">
+                  {LIVE_MODEL_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>{o.label}</option>
+                  ))}
+                </optgroup>
               </select>
+              {isLiveModel(settings.model) && (
+                <p className="mt-1 text-xs text-gray-500">
+                  GPT-Live: listens and speaks at the same time. Slides move when the student asks or when the
+                  assistant says a fixed cue. Temperature and turn detection don&apos;t apply.
+                </p>
+              )}
             </div>
 
             <div>
@@ -332,14 +352,16 @@ export default function AISettings({ sessionId, onClose, onSaved }: AISettingsPr
                   onChange={handleInputChange} 
                   className="flex-grow p-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                 >
-                  {["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"].map(v => 
-                    <option key={v} value={v}>{v.charAt(0).toUpperCase() + v.slice(1)}</option>
+                  {voicesFor(settings.model).map(v =>
+                    <option key={v} value={v}>{voiceLabel(v)}</option>
                   )}
                 </select>
                 <button 
                   type="button" 
                   onClick={() => playVoiceSample(settings.voice)} 
-                  className="p-2 border border-gray-300 rounded-lg hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  disabled={!hasVoiceSample(settings.voice)}
+                  title={hasVoiceSample(settings.voice) ? undefined : "No sample for this voice"}
+                  className="p-2 border border-gray-300 rounded-lg hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-40"
                   aria-label={`Preview voice ${settings.voice}`}
                 >
                   {currentlyPlayingVoice === settings.voice ? (

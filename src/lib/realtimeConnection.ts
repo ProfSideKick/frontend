@@ -49,6 +49,77 @@ export async function createRealtimeConnection(
   // Create a new RTCPeerConnection
   const pc = new RTCPeerConnection();
 
+  attachRemoteAudio(pc, audioElement);
+
+  const mediaStream = await getMicrophoneStream();
+  pc.addTrack(mediaStream.getAudioTracks()[0]);
+
+  // Set codec preferences based on selected codec from the query parameter.
+  const capabilities = RTCRtpSender.getCapabilities("audio");
+  if (capabilities) {
+    const chosenCodec = capabilities.codecs.find(
+      (c) => c.mimeType.toLowerCase() === `audio/${codec}`
+    );
+    if (chosenCodec) {
+      pc.getTransceivers()[0].setCodecPreferences([chosenCodec]);
+    } else {
+      console.warn(
+        `Codec "${codec}" not found in capabilities. Using default settings.`
+      );
+    }
+  }
+
+  // Create a data channel for communication with the server
+  const dc = pc.createDataChannel("oai-events");
+
+  // Create an offer for the connection
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+
+  // GA Realtime WebRTC endpoint. The model comes from the session baked into the
+  // ephemeral client secret, so no ?model= query param is sent.
+  const callsUrl = "https://api.openai.com/v1/realtime/calls";
+  console.log(`🤖 Using model (from client secret session): ${model}`);
+
+  const sdpResponse = await fetch(callsUrl, {
+    method: "POST",
+    body: offer.sdp,
+    headers: {
+      Authorization: `Bearer ${EPHEMERAL_KEY}`,
+      "Content-Type": "application/sdp",
+    },
+  });
+
+  const answerSdp = await sdpResponse.text();
+  if (!sdpResponse.ok) {
+    mediaStream.getTracks().forEach((t) => t.stop());
+    pc.close();
+    let message = answerSdp;
+    try {
+      message = JSON.parse(answerSdp)?.error?.message || answerSdp;
+    } catch {
+      /* body was not JSON */
+    }
+    throw new Error(`OpenAI Realtime call setup failed (${sdpResponse.status}): ${message}`);
+  }
+  const answer: RTCSessionDescriptionInit = {
+    type: "answer",
+    sdp: answerSdp,
+  };
+
+  await pc.setRemoteDescription(answer);
+
+  return { pc, dc, mediaStream };
+}
+
+/**
+ * Plays the remote track on the given <audio> element (Android: plus a boosted overlay).
+ * Shared by Realtime and GPT-Live; moved verbatim from createRealtimeConnection.
+ */
+export function attachRemoteAudio(
+  pc: RTCPeerConnection,
+  audioElement: RefObject<HTMLAudioElement | null>
+): void {
   // Native WebRTC audio is ALWAYS kept. Android may supplement it with a
   // separate boost output; failure in that path cannot silence native playback.
   let boostedContext: AudioContext | null = null;
@@ -120,6 +191,13 @@ export async function createRealtimeConnection(
     }
   };
 
+}
+
+/**
+ * Microphone stream with the Android speakerphone preference.
+ * Shared by Realtime and GPT-Live; moved verbatim from createRealtimeConnection.
+ */
+export async function getMicrophoneStream(): Promise<MediaStream> {
   // Start with the system default. Android may expose a separate speakerphone
   // communication input; selecting it can switch the paired output to loudspeaker.
   // Never select a headset and never fail the session because routing fails.
@@ -153,62 +231,5 @@ export async function createRealtimeConnection(
       console.warn("Could not inspect Android audio routes; retaining default audio", error);
     }
   }
-  pc.addTrack(mediaStream.getAudioTracks()[0]);
-
-  // Set codec preferences based on selected codec from the query parameter.
-  const capabilities = RTCRtpSender.getCapabilities("audio");
-  if (capabilities) {
-    const chosenCodec = capabilities.codecs.find(
-      (c) => c.mimeType.toLowerCase() === `audio/${codec}`
-    );
-    if (chosenCodec) {
-      pc.getTransceivers()[0].setCodecPreferences([chosenCodec]);
-    } else {
-      console.warn(
-        `Codec "${codec}" not found in capabilities. Using default settings.`
-      );
-    }
-  }
-
-  // Create a data channel for communication with the server
-  const dc = pc.createDataChannel("oai-events");
-
-  // Create an offer for the connection
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-
-  // GA Realtime WebRTC endpoint. The model comes from the session baked into the
-  // ephemeral client secret, so no ?model= query param is sent.
-  const callsUrl = "https://api.openai.com/v1/realtime/calls";
-  console.log(`🤖 Using model (from client secret session): ${model}`);
-
-  const sdpResponse = await fetch(callsUrl, {
-    method: "POST",
-    body: offer.sdp,
-    headers: {
-      Authorization: `Bearer ${EPHEMERAL_KEY}`,
-      "Content-Type": "application/sdp",
-    },
-  });
-
-  const answerSdp = await sdpResponse.text();
-  if (!sdpResponse.ok) {
-    mediaStream.getTracks().forEach((t) => t.stop());
-    pc.close();
-    let message = answerSdp;
-    try {
-      message = JSON.parse(answerSdp)?.error?.message || answerSdp;
-    } catch {
-      /* body was not JSON */
-    }
-    throw new Error(`OpenAI Realtime call setup failed (${sdpResponse.status}): ${message}`);
-  }
-  const answer: RTCSessionDescriptionInit = {
-    type: "answer",
-    sdp: answerSdp,
-  };
-
-  await pc.setRemoteDescription(answer);
-
-  return { pc, dc, mediaStream };
+  return mediaStream;
 }

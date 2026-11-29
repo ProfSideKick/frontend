@@ -56,7 +56,7 @@ export interface AssistantParameters {
     suffix_padding_ms?: number;
     eagerness: "low" | "auto" | "high";
   } | null;
-  voice: "alloy" | "ash" | "ballad" | "coral" | "echo" | "sage" | "shimmer" | "verse";
+  voice: string; // Realtime or GPT-Live voice, see src/lib/voiceEngines.ts
 }
 
 export interface SessionDetails {
@@ -129,7 +129,7 @@ export interface ClassDetails {
       prefix_padding_ms: number;
       eagerness: "low" | "auto" | "high";
     } | null;
-    voice: "alloy" | "ash" | "ballad" | "coral" | "echo" | "sage" | "shimmer" | "verse";
+    voice: string; // Realtime or GPT-Live voice, see src/lib/voiceEngines.ts
   };
 }
 
