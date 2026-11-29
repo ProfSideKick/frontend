@@ -290,3 +290,17 @@ test("close times out after 15 s without session.closed", async () => {
   const r = await p;
   assert.equal(r.closed, false);
 });
+
+test("volume log: one line per window with the RMS distribution", () => {
+  const c = clock(); const h = harness(c); h.start();
+  for (let t = 0; t <= 2000; t += 20) h.ctl.onRemoteRms(t < 1000 ? 0.002 : 0.05, t);
+  const lines = h.logs.filter((l) => l.startsWith("volume "));
+  assert.equal(lines.length, 1, h.logs.join("\n"));
+  assert.match(lines[0], /^volume 2000ms: n=101 min=0\.0020 .* max=0\.0500 .* threshold=0\.012 above=50% speaking=\d+% muted=no$/);
+});
+
+test("volume log can be turned off", () => {
+  const c = clock(); const h = harness(c, { volumeLogMs: 0 }); h.start();
+  for (let t = 0; t <= 4000; t += 20) h.ctl.onRemoteRms(0.05, t);
+  assert.equal(h.logs.filter((l) => l.startsWith("volume ")).length, 0);
+});

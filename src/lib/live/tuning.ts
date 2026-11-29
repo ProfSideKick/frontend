@@ -14,6 +14,8 @@ export interface LiveTuning {
   speakingOffMs: number;
   /** Phase 5: analyser poll interval. */
   analyserIntervalMs: number;
+  /** Dev logging: one "volume" line per window with the RMS distribution (0 = off). */
+  volumeLogMs: number;
   /** Phase 3: after a student-command (A) move, ignore the assistant cue (B) for this long, and vice versa. */
   crossSuppressMs: number;
   /** Phase 3: a pause in transcript deltas this long lets "go to slide 1" resolve (vs "slide 12"). */
@@ -35,6 +37,7 @@ export const LIVE_TUNING: LiveTuning = {
   speakingOnMs: 60,
   speakingOffMs: 250,
   analyserIntervalMs: 20,
+  volumeLogMs: 2000,
   crossSuppressMs: 4000,
   transcriptFlushMs: 400,
   captionTurnGapMs: 1500,

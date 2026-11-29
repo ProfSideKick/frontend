@@ -257,6 +257,33 @@ export class LiveTeachingController {
     const changed = this.speakingGate.feed(rms, now);
     if (changed !== null) this.setAssistantSpeaking(changed);
     this.gate.tick();
+    this.recordVolume(rms, now);
+  }
+
+  // Volume report for tuning rmsThreshold: every volumeLogMs, one log line with the RMS
+  // distribution of the window and how much of it was above the threshold.
+  private volume = { start: -1, samples: [] as number[], speakingSamples: 0 };
+
+  private recordVolume(rms: number, now: number): void {
+    if (this.tuning.volumeLogMs <= 0) return;
+    const v = this.volume;
+    if (v.start < 0) v.start = now;
+    v.samples.push(rms);
+    if (this.assistantSpeaking) v.speakingSamples += 1;
+    if (now - v.start < this.tuning.volumeLogMs) return;
+    const sorted = [...v.samples].sort((a, b) => a - b);
+    const pick = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+    const avg = sorted.reduce((a, b) => a + b, 0) / sorted.length;
+    const above = sorted.filter((x) => x >= this.tuning.rmsThreshold).length;
+    const f = (x: number) => x.toFixed(4);
+    this.h.log(
+      `volume ${Math.round(now - v.start)}ms: n=${sorted.length} min=${f(sorted[0])} p10=${f(pick(0.1))} ` +
+      `median=${f(pick(0.5))} p90=${f(pick(0.9))} max=${f(sorted[sorted.length - 1])} avg=${f(avg)} ` +
+      `threshold=${this.tuning.rmsThreshold} above=${Math.round((100 * above) / sorted.length)}% ` +
+      `speaking=${Math.round((100 * v.speakingSamples) / sorted.length)}% ` +
+      `muted=${this.gate.muted ? "yes" : "no"}`,
+    );
+    this.volume = { start: now, samples: [], speakingSamples: 0 };
   }
 
   /** Call if no analyser could be created: lip-sync then passes through ungated. */
