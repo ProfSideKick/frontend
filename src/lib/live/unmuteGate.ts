@@ -3,7 +3,8 @@
 //  1. start(eventId): muted. The caller mutes <audio>, clears visemes, ignores output deltas.
 //  2. The caller sends session.instructions.append (event_id = eventId) + thinking.append.
 //  3. Unmute when BOTH: the session.instructions.appended ack for eventId arrived, AND the
-//     remote audio has been silent >= silenceMs after the ack (the old utterance stopped).
+//     remote audio has been silent >= silenceMs (counted from when the silence began, which
+//     may be before the ack: the old utterance usually stops before the ack arrives).
 //  4. Fallback: unmute after fallbackMs anyway (reported as "fallback").
 //  5. While muted (and for stale deltas after), output deltas with start_ms < the ack's end_ms
 //     are dropped. A hint only: start_ms/end_ms describe the session timeline, not playback.
@@ -92,8 +93,10 @@ export class UnmuteGate {
 
   private check(): void {
     if (!this.active || this.ackAt === null || this.speaking || this.silentSince === null) return;
-    const silentFrom = Math.max(this.silentSince, this.ackAt);
-    if (this.o.now() - silentFrom >= this.o.silenceMs) this.finish("ack+silence");
+    // Silence counts from when it began, even if that was before the ack. Live test 1
+    // (2026-12-13): the old speech stopped 0.6 s BEFORE the ack and the new answer began
+    // 0.2 s after it, so "silence after the ack" would have cut the first words.
+    if (this.o.now() - this.silentSince >= this.o.silenceMs) this.finish("ack+silence");
   }
 
   private finish(reason: UnmuteReason): void {

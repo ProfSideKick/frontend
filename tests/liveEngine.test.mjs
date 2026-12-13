@@ -25,19 +25,37 @@ function gate(c, events) {
   });
 }
 
-test("unmute needs the ack AND 250 ms of silence after it", () => {
+test("unmute needs the ack AND 250 ms of silence (silence may start before the ack)", () => {
   const c = clock(); const ev = []; const g = gate(c, ev);
   g.start("e1", true);               // assistant was speaking
   assert.equal(g.muted, true);
   c.advance(300); g.onSpeaking(false); // old utterance stops
   c.advance(300); g.tick();
-  assert.equal(ev.length, 0, "no ack yet");
+  assert.equal(ev.length, 0, "silent long enough, but no ack yet");
   g.onAck("other", 50); assert.equal(ev.length, 0, "ack for another event is ignored");
-  g.onAck("e1", 900);                 // ack arrives; silence must now last 250 ms after it
-  c.advance(100); g.tick(); assert.equal(ev.length, 0);
-  c.advance(160); g.tick();
+  g.onAck("e1", 900);                 // silent for 300 ms already: unmute right at the ack
   assert.deepEqual(ev.map((e) => e.reason), ["ack+silence"]);
   assert.equal(g.muted, false);
+});
+
+test("live test 1 timeline: unmutes at the ack, before the new answer starts", () => {
+  // old speech flips to silent at 38.25 s (gate off-time), ack at 38.61 s, new speech 38.81 s
+  const c = clock(); const ev = []; const g = gate(c, ev);
+  c.t = 37830; g.start("e1", true);
+  c.advance(420); g.onSpeaking(false);   // 38.25
+  c.advance(360); g.onAck("e1", 30200);  // 38.61
+  assert.equal(ev.length, 1);
+  assert.equal(ev[0].mutedMs, 780);
+});
+
+test("ack while still speaking waits for 250 ms of silence", () => {
+  const c = clock(); const ev = []; const g = gate(c, ev);
+  g.start("e1", true);
+  g.onAck("e1", 10);
+  c.advance(100); g.onSpeaking(false);
+  c.advance(200); g.tick(); assert.equal(ev.length, 0);
+  c.advance(60); g.tick();
+  assert.equal(ev[0].reason, "ack+silence");
 });
 
 test("sound after the ack restarts the silence wait", () => {

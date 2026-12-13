@@ -15,8 +15,11 @@ export async function middleware(request: NextRequest) {
     return authRes;
   }
 
-  // Dev-only spike pages (GPT-Live Phase 0). The pages themselves 404 outside development.
-  if (process.env.NODE_ENV === "development" && request.nextUrl.pathname.startsWith("/dev/")) {
+  // Dev-only test pages (GPT-Live), plus the public assets they load (avatar model, voice
+  // samples), so a local guest test class works without an Auth0 login. The /dev pages
+  // themselves 404 outside development; production behaviour is unchanged.
+  if (process.env.NODE_ENV === "development" &&
+      ["/dev/", "/avatars/", "/audio/"].some((p) => request.nextUrl.pathname.startsWith(p))) {
     return authRes;
   }
 
