@@ -89,16 +89,6 @@ test("a new slide change restarts the cycle; only the latest ack counts", () => 
   c.advance(3000); assert.equal(ev.length, 1, "old fallback timer was cleared");
 });
 
-test("stale output deltas are dropped while muted and before the ack end_ms", () => {
-  const c = clock(); const ev = []; const g = gate(c, ev);
-  g.start("e1", false);
-  assert.equal(g.shouldDropOutput(9999), true);
-  g.onAck("e1", 5000); c.advance(300); g.tick();
-  assert.equal(g.muted, false);
-  assert.equal(g.shouldDropOutput(4000), true);
-  assert.equal(g.shouldDropOutput(5000), false);
-  assert.equal(g.shouldDropOutput(undefined), false);
-});
 
 // ---------------------------------------------------------------- SpeakingGate
 test("speaking gate ignores clicks and short gaps", () => {
@@ -321,4 +311,56 @@ test("volume log can be turned off", () => {
   const c = clock(); const h = harness(c, { volumeLogMs: 0 }); h.start();
   for (let t = 0; t <= 4000; t += 20) h.ctl.onRemoteRms(0.05, t);
   assert.equal(h.logs.filter((l) => l.startsWith("volume ")).length, 0);
+});
+
+// ---------------------------------------------------------------- live test 2 fixes
+test("fix 3: words of the new answer that arrive while muted are kept; old speech is discarded", () => {
+  const c = clock(); const h = harness(c, { idleNudgeMs: 0 }); h.start();
+  h.ctl.onRemoteRms(0.2, 0); h.ctl.onRemoteRms(0.2, 100);          // old answer audible
+  h.ctl.manualSlideChange(1, 0);
+  h.ctl.handleEvent({ type: "session.output_transcript.delta", delta: "and so the", start_ms: 1 }); // old speech
+  c.advance(500); h.ctl.onRemoteRms(0, 600); c.advance(250); h.ctl.onRemoteRms(0, 850); // silent -> flips at 850
+  c.advance(100);
+  h.ctl.handleEvent({ type: "session.output_transcript.delta", delta: "Okay", start_ms: 2 });      // new answer, still muted
+  h.ctl.handleEvent({ type: "session.output_transcript.delta", delta: ", switching", start_ms: 3 });
+  assert.equal(h.caps.length, 0, "nothing shown while muted");
+  h.ctl.handleEvent({ type: "session.instructions.appended", client_event_id: h.sent.find((e) => e.type === "session.instructions.append").event_id, start_ms: 4, end_ms: 5 });
+  c.advance(200); h.ctl.onRemoteRms(0, 1100);                          // 300 ms of silence -> unmute
+  assert.deepEqual(h.muted, [true, false]);
+  assert.deepEqual(h.caps.map((x) => x[1]), ["Okay", ", switching"]);
+  assert.ok(h.logs.some((l) => l === "after unmute: released 2, discarded 1 held output deltas"), h.logs.join("\n"));
+});
+
+test("fix 2: the speaking indicator rides through short pauses", () => {
+  const c = clock(); const h = harness(c, { idleNudgeMs: 0 }); h.start();
+  const ai = () => h.speaking.filter((x) => x[0] === "assistant").map((x) => x[1]);
+  h.ctl.onRemoteRms(0.2, 0); h.ctl.onRemoteRms(0.2, 100);
+  assert.deepEqual(ai(), [true]);
+  h.ctl.onRemoteRms(0, 200); h.ctl.onRemoteRms(0, 460);              // fast signal: silent
+  c.advance(400);                                                    // short pause (< 900 ms total)
+  h.ctl.onRemoteRms(0.2, 900); h.ctl.onRemoteRms(0.2, 980);          // speech again
+  c.advance(2000);
+  assert.deepEqual(ai(), [true], "no flicker");
+  h.ctl.onRemoteRms(0, 3000); h.ctl.onRemoteRms(0, 3260);
+  c.advance(700);
+  assert.deepEqual(ai(), [true, false], "long pause shows Listening");
+});
+
+test("fix 1: idle nudge after 9 s of silence, once, cancelled by student speech", () => {
+  const c = clock(); const h = harness(c); h.start(); h.sent.length = 0;
+  h.ctl.onRemoteRms(0.2, 0); h.ctl.onRemoteRms(0.2, 100);
+  h.ctl.onRemoteRms(0, 200); h.ctl.onRemoteRms(0, 460);              // assistant finished (asked a question)
+  c.advance(8999); assert.equal(h.sent.length, 0);
+  c.advance(1);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0].type, "session.instructions.append");
+  assert.match(h.sent[0].content, /quiet for a while/);
+  c.advance(20000); assert.equal(h.sent.length, 1, "only once per silence");
+  // after the student speaks, a later silence can nudge again; speech before 9 s cancels it
+  h.ctl.handleEvent({ type: "session.input_transcript.delta", delta: "yes" });
+  h.ctl.onRemoteRms(0.2, 30000); h.ctl.onRemoteRms(0.2, 30100); h.ctl.onRemoteRms(0, 30200); h.ctl.onRemoteRms(0, 30460);
+  c.advance(5000);
+  h.ctl.handleEvent({ type: "session.input_transcript.delta", delta: "um" });
+  c.advance(9000);
+  assert.equal(h.sent.length, 1, "student speech cancelled the pending nudge");
 });

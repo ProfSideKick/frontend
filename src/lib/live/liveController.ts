@@ -79,6 +79,16 @@ export class LiveTeachingController {
   private lipsyncHoldTimer: ReturnType<typeof setTimeout> | null = null;
   private userSpeaking = false;
   private userSpeakingTimer: ReturnType<typeof setTimeout> | null = null;
+  // Fix 3 (live test 2): output deltas that arrive while muted for a slide change are held,
+  // then released on unmute if they arrived after the old speech went silent.
+  private mutedDeltas: Array<{ ev: LiveEvent; at: number }> = [];
+  private silentAfterClickAt: number | null = null;
+  // Fix 2: the UI's speaking indicator rides through short pauses.
+  private indicatorShown = false;
+  private indicatorTimer: ReturnType<typeof setTimeout> | null = null;
+  // Fix 1: nudge the assistant if a silence drags on (it waits for answers indefinitely).
+  private nudgeTimer: ReturnType<typeof setTimeout> | null = null;
+  private nudged = false;
   private turn = { who: "" as "" | "assistant" | "user", n: 0, lastAt: { assistant: -Infinity, user: -Infinity } };
   private closeWaiters: Array<(ok: boolean) => void> = [];
   private lastSessionInfo: { reason?: string; usage?: unknown } = {};
@@ -162,6 +172,8 @@ export class LiveTeachingController {
   private onInputDelta(ev: LiveEvent): void {
     const delta: string = ev.delta ?? "";
     if (!delta) return;
+    this.clearNudge();
+    this.nudged = false;
     const turn = this.nextTurn("user");
     this.h.userCaption(delta, turn.id, turn.isNew);
     if (!this.userSpeaking) {
@@ -187,10 +199,11 @@ export class LiveTeachingController {
   private onOutputDelta(ev: LiveEvent): void {
     const delta: string = ev.delta ?? "";
     if (!delta) return;
-    if (this.gate.shouldDropOutput(ev.start_ms)) {
-      this.h.log(`dropped stale output delta (start_ms=${ev.start_ms})`, delta);
+    if (this.gate.muted) {
+      this.mutedDeltas.push({ ev, at: this.now() });
       return;
     }
+    if (!this.detectorActive) this.armNudge(); // no audio signal: silence = no new deltas
     const turn = this.nextTurn("assistant");
     this.h.assistantCaption(delta, turn.id, turn.isNew);
     this.queueLipsync(delta);
@@ -294,10 +307,56 @@ export class LiveTeachingController {
 
   private setAssistantSpeaking(speaking: boolean): void {
     this.assistantSpeaking = speaking;
-    this.h.speakingChanged("assistant", speaking);
+    this.showIndicator(speaking);
     this.gate.onSpeaking(speaking);
-    if (speaking) this.flushLipsync();
-    else this.h.stopAvatar();
+    if (speaking) {
+      this.flushLipsync();
+      this.clearNudge();
+      this.nudged = false;
+    } else {
+      this.h.stopAvatar();
+      // The gate reports silence offMs after it began; date it from when it actually began.
+      if (this.gate.muted && this.silentAfterClickAt === null) {
+        this.silentAfterClickAt = this.now() - this.tuning.speakingOffMs;
+      }
+      this.armNudge();
+    }
+  }
+
+  private showIndicator(speaking: boolean): void {
+    if (speaking) {
+      if (this.indicatorTimer) clearTimeout(this.indicatorTimer);
+      this.indicatorTimer = null;
+      if (!this.indicatorShown) {
+        this.indicatorShown = true;
+        this.h.speakingChanged("assistant", true);
+      }
+      return;
+    }
+    if (!this.indicatorShown || this.indicatorTimer) return;
+    // The fast signal already waited speakingOffMs; wait the rest of indicatorHoldMs.
+    this.indicatorTimer = setTimeout(() => {
+      this.indicatorTimer = null;
+      this.indicatorShown = false;
+      this.h.speakingChanged("assistant", false);
+    }, Math.max(0, this.tuning.indicatorHoldMs - this.tuning.speakingOffMs));
+  }
+
+  private armNudge(): void {
+    if (this.tuning.idleNudgeMs <= 0 || !this.started || this.closed || this.nudged) return;
+    this.clearNudge();
+    this.nudgeTimer = setTimeout(() => {
+      this.nudgeTimer = null;
+      if (this.closed || this.gate.muted || this.assistantSpeaking || this.userSpeaking) return;
+      this.nudged = true;
+      this.h.log(`idle nudge after ${this.tuning.idleNudgeMs}ms of silence`);
+      this.append("session.instructions.append", null, this.tuning.idleNudgeText);
+    }, this.tuning.idleNudgeMs);
+  }
+
+  private clearNudge(): void {
+    if (this.nudgeTimer) clearTimeout(this.nudgeTimer);
+    this.nudgeTimer = null;
   }
 
   private queueLipsync(delta: string): void {
@@ -336,6 +395,9 @@ export class LiveTeachingController {
     }
     const eventId = this.nextId("instr");
     this.gate.start(eventId, this.assistantSpeaking);
+    this.mutedDeltas = [];
+    this.silentAfterClickAt = this.assistantSpeaking ? null : this.now();
+    this.clearNudge();
     this.h.setOutputMuted(true);
     this.h.stopAvatar();
     this.lipsyncHold = [];
@@ -432,13 +494,24 @@ export class LiveTeachingController {
     const msg = `unmute (${reason}) after ${info.mutedMs}ms; ack after ${info.ackAfterMs ?? "-"}ms`;
     if (reason === "fallback") this.h.log(`unmute fallback fired: ${msg}`);
     else this.h.log(msg);
+    const held = this.mutedDeltas;
+    const cutoff = this.silentAfterClickAt;
+    this.mutedDeltas = [];
+    this.silentAfterClickAt = null;
+    if (reason === "cancelled" || held.length === 0) return;
+    // Words that arrived after the old speech went silent belong to the new answer.
+    const keep = cutoff === null ? [] : held.filter((d) => d.at >= cutoff);
+    this.h.log(`after unmute: released ${keep.length}, discarded ${held.length - keep.length} held output deltas`);
+    keep.forEach((d) => this.onOutputDelta(d.ev));
   }
 
   dispose(): void {
-    for (const t of [this.inputFlush, this.outputFlush, this.lipsyncHoldTimer, this.userSpeakingTimer]) {
+    for (const t of [this.inputFlush, this.outputFlush, this.lipsyncHoldTimer, this.userSpeakingTimer,
+      this.indicatorTimer, this.nudgeTimer]) {
       if (t) clearTimeout(t);
     }
     this.inputFlush = this.outputFlush = this.lipsyncHoldTimer = this.userSpeakingTimer = null;
+    this.indicatorTimer = this.nudgeTimer = null;
     this.gate.cancel();
     this.speakingGate.reset();
   }

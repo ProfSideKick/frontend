@@ -12,6 +12,12 @@ export interface LiveTuning {
   speakingOnMs: number;
   /** Phase 5: silence must last this long to count as "stopped speaking" (ignores breaths/gaps). */
   speakingOffMs: number;
+  /** UI only: keep "Speaking..." through pauses up to this long (live test 2: it flickered in sentence pauses). */
+  indicatorHoldMs: number;
+  /** After the assistant goes quiet and nobody speaks for this long, nudge it to continue (0 = off). */
+  idleNudgeMs: number;
+  /** The nudge, sent as session.instructions.append. */
+  idleNudgeText: string;
   /** Phase 5: analyser poll interval. */
   analyserIntervalMs: number;
   /** Dev logging: one "volume" line per window with the RMS distribution (0 = off). */
@@ -37,6 +43,10 @@ export const LIVE_TUNING: LiveTuning = {
   speakingOnMs: 60,
   speakingOffMs: 250,
   analyserIntervalMs: 20,
+  indicatorHoldMs: 900,
+  idleNudgeMs: 9000,
+  idleNudgeText:
+    "The student has been quiet for a while and may not answer. Don't wait any longer: say you'll keep going and continue teaching. If you have finished the current slide, say exactly \"Let's move to the next slide.\" and continue with it.",
   volumeLogMs: 2000,
   crossSuppressMs: 4000,
   transcriptFlushMs: 400,

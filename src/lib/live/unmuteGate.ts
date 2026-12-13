@@ -6,8 +6,9 @@
 //     remote audio has been silent >= silenceMs (counted from when the silence began, which
 //     may be before the ack: the old utterance usually stops before the ack arrives).
 //  4. Fallback: unmute after fallbackMs anyway (reported as "fallback").
-//  5. While muted (and for stale deltas after), output deltas with start_ms < the ack's end_ms
-//     are dropped. A hint only: start_ms/end_ms describe the session timeline, not playback.
+//  5. Output deltas are not dropped here: the controller holds them while muted and releases
+//     those that arrived after the old speech went silent (live test 2: the start_ms rule
+//     dropped the first words of the new answer).
 // A new start() during a cycle restarts it; only the latest instruction's ack counts.
 
 export type UnmuteReason = "ack+silence" | "fallback" | "cancelled";
@@ -31,7 +32,6 @@ export class UnmuteGate {
   private speaking = false;
   private silentSince: number | null = null;
   private timer: unknown = null;
-  private staleBeforeMs: number | null = null;
 
   constructor(options: UnmuteGateOptions) {
     this.o = options;
@@ -61,10 +61,7 @@ export class UnmuteGate {
   onAck(clientEventId: string | undefined, endMs: number | undefined): void {
     if (!this.active || clientEventId !== this.eventId) return;
     this.ackAt = this.o.now();
-    if (typeof endMs === "number") {
-      this.ackEndMs = endMs;
-      this.staleBeforeMs = endMs;
-    }
+    if (typeof endMs === "number") this.ackEndMs = endMs;
     this.check();
   }
 
@@ -79,12 +76,6 @@ export class UnmuteGate {
   /** Call regularly (e.g. every analyser poll) so silence durations are noticed. */
   tick(): void {
     this.check();
-  }
-
-  /** True if an output transcript delta should be dropped (stale speech). */
-  shouldDropOutput(startMs: number | undefined): boolean {
-    if (this.active) return true;
-    return typeof startMs === "number" && this.staleBeforeMs !== null && startMs < this.staleBeforeMs;
   }
 
   cancel(): void {
