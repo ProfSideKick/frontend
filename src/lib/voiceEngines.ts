@@ -10,7 +10,7 @@ export const REALTIME_MODEL_OPTIONS: ModelOption[] = [
 ];
 
 export const LIVE_MODEL_OPTIONS: ModelOption[] = [
-  { value: "gpt-live-1.1", label: "GPT-Live 1.1 (full duplex)" },
+  { value: "gpt-live-1.1", label: "GPT-Live 1.1" },
   { value: "gpt-live-1", label: "GPT-Live 1" },
 ];
 
