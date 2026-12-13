@@ -3,6 +3,7 @@
 import React, { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
+import { roleHome } from '@/lib/roleHome';
 import { BookOpen, Users, Zap, ArrowRight, CheckCircle, LogOut } from 'lucide-react';
 
 export default function LandingPage() {
@@ -17,9 +18,7 @@ export default function LandingPage() {
   // Redirect authenticated users to their role dashboard immediately
   useEffect(() => {
     if (isLoading || !isAuthenticated || !user) return;
-    if (user.role === 'admin')      router.replace('/admin/dashboard');
-    else if (user.role === 'subscriber') router.replace('/subscriber/marketplace');
-    else                            router.replace('/publisher/dashboard');
+    router.replace(roleHome(user.role));
   }, [isAuthenticated, isLoading, user, router]);
 
   // Show spinner while auth check runs OR while redirect is in flight

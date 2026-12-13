@@ -4,7 +4,8 @@ import React, { useState } from 'react';
 import Image from 'next/image';
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
-import { LogOut, User, ChevronDown, Home, CreditCard, Sparkles } from 'lucide-react';
+import { LogOut, User, ChevronDown, Home, ClipboardList } from 'lucide-react';
+import { roleHome } from '@/lib/roleHome';
 import ThemeToggle from '@/components/ui/ThemeToggle';
 
 export default function NavigationHeader() {
@@ -29,14 +30,23 @@ export default function NavigationHeader() {
   };
 
   const handleHome = () => {
-    router.push('/');
+    router.push(user ? roleHome(user.role) : '/');
   };
 
   if (!isAuthenticated || !user || isPublicPage) {
     return null;
   }
 
-  const isProfessor = user.role === 'professor' || user.role !== 'student';
+  const isSubscriber = user.role === 'subscriber';
+  const menuItems = isSubscriber
+    ? [
+        { label: 'My Exams', href: '/sae/exam', icon: <ClipboardList size={18} /> },
+        { label: 'Profile', href: '/subscriber/profile', icon: <User size={18} /> },
+      ]
+    : [
+        { label: 'Dashboard', href: roleHome(user.role), icon: <Home size={18} /> },
+        { label: 'Settings', href: '/profile', icon: <User size={18} /> },
+      ];
 
   return (
     <header className="bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700 shadow-sm">
@@ -119,60 +129,28 @@ export default function NavigationHeader() {
 
                     {/* Menu Items */}
                     <div className="py-2">
-                      <button
-                        onClick={() => {
-                          setShowUserMenu(false);
-                          router.push('/profile');
-                        }}
-                        className="w-full text-left px-4 py-2 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors flex items-center gap-2"
-                      >
-                        <User size={16} />
-                        Settings
-                      </button>
-
-                      <button
-                        onClick={() => {
-                          setShowUserMenu(false);
-                          router.push('/dashboard');
-                        }}
-                        className="w-full text-left px-4 py-2 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors flex items-center gap-2"
-                      >
-                        <Home size={16} />
-                        Dashboard
-                      </button>
-
-                      {isProfessor && (
+                      {menuItems.map((item) => (
                         <button
+                          key={item.href}
                           onClick={() => {
                             setShowUserMenu(false);
-                            router.push('/professor/persona');
+                            router.push(item.href);
                           }}
-                          className="w-full text-left px-4 py-2 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors flex items-center gap-2"
+                          className="w-full text-left px-4 py-3 text-base text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors flex items-center gap-3"
                         >
-                          <Sparkles size={16} />
-                          My Persona
+                          {item.icon}
+                          {item.label}
                         </button>
-                      )}
-
-                      <button
-                        onClick={() => {
-                          setShowUserMenu(false);
-                          router.push('/billing/usage');
-                        }}
-                        className="w-full text-left px-4 py-2 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors flex items-center gap-2"
-                      >
-                        <CreditCard size={16} />
-                        Credits &amp; Usage
-                      </button>
+                      ))}
 
                       <button
                         onClick={() => {
                           setShowUserMenu(false);
                           handleLogout();
                         }}
-                        className="w-full text-left px-4 py-2 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 transition-colors flex items-center gap-2"
+                        className="w-full text-left px-4 py-3 text-base text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 transition-colors flex items-center gap-3"
                       >
-                        <LogOut size={16} />
+                        <LogOut size={18} />
                         Sign Out
                       </button>
                     </div>

@@ -18,24 +18,12 @@ import { useGradingJobs } from "@/contexts/GradingJobsContext";
 import ActiveGradingJobs from "@/components/sae/ActiveGradingJobs";
 import ReferenceMaterialsPanel from "@/components/sae/ReferenceMaterialsPanel";
 import { checkPromptAgainstReferences, referencesBadgeText } from "@/lib/sae-references";
+import { readStoredAssessmentId, writeStoredAssessmentId } from "@/lib/sae-selection";
 // SAE-only: avatar linking in assessments disabled — no avatar-prompt-resolution
 // subsystem exists in this codebase (grading_prompt_snapshot is always a plain
 // publisher-edited text field). Restore avatar linking only alongside that subsystem.
 
 const API = process.env.NEXT_PUBLIC_BACKEND_URL ?? "http://localhost:8000";
-
-const SAE_ASSESSMENT_KEY = "sae_selected_assessment_id";
-
-function readStoredAssessmentId(): string | null {
-  if (typeof window === "undefined") return null;
-  return sessionStorage.getItem(SAE_ASSESSMENT_KEY);
-}
-
-function writeStoredAssessmentId(id: string | null) {
-  if (typeof window === "undefined") return;
-  if (id) sessionStorage.setItem(SAE_ASSESSMENT_KEY, id);
-  else sessionStorage.removeItem(SAE_ASSESSMENT_KEY);
-}
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 

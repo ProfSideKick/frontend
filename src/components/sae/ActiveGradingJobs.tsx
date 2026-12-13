@@ -450,9 +450,9 @@ export default function ActiveGradingJobs() {
         )}
       </div>
 
-      {/* Expanded panel — sits below the h-14 header, right of the w-64 sidebar */}
+      {/* Expanded panel — sits below the h-14 header, right of the w-72 sidebar */}
       {expanded && (
-        <div className="fixed top-14 left-0 lg:left-64 right-0 bottom-0 z-20 flex flex-col bg-white border-l border-slate-200 shadow-2xl">
+        <div className="fixed top-14 left-0 lg:left-72 right-0 bottom-0 z-20 flex flex-col bg-white border-l border-slate-200 shadow-2xl">
           {/* Panel header */}
           <div className="flex items-center justify-between px-6 py-3 border-b border-slate-200 bg-slate-50 shrink-0">
             <div className="flex items-center gap-3">

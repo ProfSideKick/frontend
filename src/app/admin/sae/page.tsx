@@ -1,233 +1,209 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { ClipboardList, Users, Search, CheckCircle, XCircle } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  GraduationCap, Users, UserCheck, ClipboardList, Search,
+  ChevronDown, ChevronRight, CheckCircle, Clock, AlertCircle,
+} from "lucide-react";
 import { adminListSAEAssessments, adminListSAEStudents } from "@/lib/sae-api";
+import { adminUserApi } from "@/lib/avatarApi";
 import type { SAEAdminAssessmentRow, SAEAdminStudentRow } from "@/types/sae";
+import type { UserRecord } from "@/types/avatar";
+import { buildProfessorGroups, type ProfessorGroup } from "@/lib/saeAdminGroups";
 
-type Tab = "assessments" | "students";
+/**
+ * Admin view of the Self Assessment Exam: who gives exams (professors) and who
+ * takes them (students), grouped per professor. Deliberately shows no exam
+ * content, scores or feedback — the admin endpoints don't return any either.
+ */
+
+function formatDate(value: string | null): string {
+  return value ? new Date(value).toLocaleDateString() : "—";
+}
 
 export default function AdminSAEPage() {
-  const [tab, setTab] = useState<Tab>("assessments");
-
-  const [assessments, setAssessments]   = useState<SAEAdminAssessmentRow[]>([]);
-  const [students, setStudents]         = useState<SAEAdminStudentRow[]>([]);
-  const [loadingA, setLoadingA]         = useState(true);
-  const [loadingS, setLoadingS]         = useState(false);
-  const [error, setError]               = useState<string | null>(null);
-  const [filterAssessment, setFilterAssessment] = useState<string>("");
-  const [studentSearch, setStudentSearch]       = useState("");
+  const [professors, setProfessors] = useState<UserRecord[]>([]);
+  const [assessments, setAssessments] = useState<SAEAdminAssessmentRow[]>([]);
+  const [students, setStudents] = useState<SAEAdminStudentRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
   useEffect(() => {
-    adminListSAEAssessments()
-      .then(setAssessments)
+    Promise.all([adminUserApi.list("publisher"), adminListSAEAssessments(), adminListSAEStudents()])
+      .then(([p, a, s]) => {
+        setProfessors(p);
+        setAssessments(a);
+        setStudents(s);
+      })
       .catch((e: Error) => setError(e.message))
-      .finally(() => setLoadingA(false));
+      .finally(() => setLoading(false));
   }, []);
 
-  useEffect(() => {
-    if (tab !== "students") return;
-    setLoadingS(true);
-    setError(null);
-    adminListSAEStudents(filterAssessment || undefined)
-      .then(setStudents)
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setLoadingS(false));
-  }, [tab, filterAssessment]);
+  const groups = useMemo(() => buildProfessorGroups(professors, assessments, students), [professors, assessments, students]);
 
-  const filteredStudents = studentSearch
-    ? students.filter(
-        (s) =>
-          s.student_code.toLowerCase().includes(studentSearch.toLowerCase()) ||
-          (s.user_username ?? "").toLowerCase().includes(studentSearch.toLowerCase()) ||
-          s.assessment_name.toLowerCase().includes(studentSearch.toLowerCase())
-      )
-    : students;
+  const q = query.trim().toLowerCase();
+  const visibleGroups = useMemo(() => {
+    if (!q) return groups;
+    return groups
+      .map((g) => {
+        const profMatch = [g.name, g.username, g.email ?? ""].some((v) => v.toLowerCase().includes(q));
+        if (profMatch) return g;
+        const matched = g.students.filter((s) =>
+          [s.student_code, s.user_username ?? "", s.assessment_name].some((v) => v.toLowerCase().includes(q)),
+        );
+        return matched.length ? { ...g, students: matched } : null;
+      })
+      .filter((g): g is ProfessorGroup => g !== null);
+  }, [groups, q]);
+
+  const toggle = (key: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+
+  const stats = [
+    { label: "Professors", value: groups.length, icon: <GraduationCap size={22} /> },
+    { label: "Assessments", value: assessments.length, icon: <ClipboardList size={22} /> },
+    { label: "Students", value: students.length, icon: <Users size={22} /> },
+    { label: "Joined", value: students.filter((s) => s.is_activated).length, icon: <UserCheck size={22} /> },
+  ];
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
-      <div className="flex items-center gap-3">
-        <ClipboardList size={24} className="text-blue-600" />
+      <div>
         <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Self Assessment Exams</h1>
+        <p className="text-gray-600 dark:text-gray-400 mt-1">
+          Professors giving exams and the students taking them. Exam content and results are not shown here.
+        </p>
       </div>
 
       {error && (
-        <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
-          {error}
+        <div className="flex items-center gap-2 p-3 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg text-red-700 dark:text-red-300 text-sm">
+          <AlertCircle size={16} /> {error}
         </div>
       )}
 
-      {/* Tabs */}
-      <div className="flex gap-1 border-b border-gray-200 dark:border-gray-700">
-        {(["assessments", "students"] as Tab[]).map((t) => (
-          <button
-            key={t}
-            onClick={() => setTab(t)}
-            className={`px-4 py-2 text-sm font-medium capitalize border-b-2 transition-colors ${
-              tab === t
-                ? "border-blue-600 text-blue-600 dark:text-blue-400"
-                : "border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400"
-            }`}
-          >
-            {t === "assessments" ? "Assessments" : "Enrolled Students"}
-          </button>
+      {/* Stats */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        {stats.map((s) => (
+          <div key={s.label} className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 flex items-center gap-4">
+            <span className="flex items-center justify-center w-11 h-11 rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-900/40 dark:text-blue-300 flex-shrink-0">
+              {s.icon}
+            </span>
+            <div>
+              <p className="text-2xl font-bold text-gray-900 dark:text-gray-100">{loading ? "–" : s.value}</p>
+              <p className="text-sm text-gray-600 dark:text-gray-400">{s.label}</p>
+            </div>
+          </div>
         ))}
       </div>
 
-      {/* ── Assessments tab ──────────────────────────────────────────────────── */}
-      {tab === "assessments" && (
-        <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
-          <table className="w-full text-sm">
-            <thead className="bg-gray-50 dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700">
-              <tr>
-                <th className="text-left px-4 py-3 font-medium text-gray-600 dark:text-gray-400">Assessment</th>
-                <th className="text-left px-4 py-3 font-medium text-gray-600 dark:text-gray-400">Publisher</th>
-                <th className="text-left px-4 py-3 font-medium text-gray-600 dark:text-gray-400">Enrolled</th>
-                <th className="text-left px-4 py-3 font-medium text-gray-600 dark:text-gray-400">Created</th>
-                <th className="px-4 py-3" />
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-              {loadingA ? (
-                Array.from({ length: 4 }).map((_, i) => (
-                  <tr key={i}>
-                    <td colSpan={5} className="px-4 py-3">
-                      <div className="h-4 bg-gray-100 dark:bg-gray-800 rounded animate-pulse" />
-                    </td>
-                  </tr>
-                ))
-              ) : assessments.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="text-center py-12 text-gray-400">
-                    <ClipboardList size={32} className="mx-auto mb-2" />
-                    No assessments found.
-                  </td>
-                </tr>
-              ) : (
-                assessments.map((a) => (
-                  <tr key={a.id} className="hover:bg-gray-50 dark:hover:bg-gray-900/50">
-                    <td className="px-4 py-3">
-                      <p className="font-medium text-gray-900 dark:text-gray-100">{a.name}</p>
-                      {a.description && (
-                        <p className="text-xs text-gray-400 truncate max-w-xs">{a.description}</p>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-gray-600 dark:text-gray-400">@{a.publisher_username}</td>
-                    <td className="px-4 py-3">
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">
-                        <Users size={11} />
-                        {a.enrolled_count}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-gray-500 dark:text-gray-400 text-xs">
-                      {new Date(a.created_at).toLocaleDateString()}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <button
-                        onClick={() => {
-                          setFilterAssessment(a.id);
-                          setTab("students");
-                        }}
-                        className="text-xs text-blue-600 hover:underline dark:text-blue-400"
-                      >
-                        View students →
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+      {/* Search */}
+      <div className="relative max-w-md">
+        <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          className="w-full pl-10 pr-4 py-2.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+          placeholder="Search professor, student code or username…"
+        />
+      </div>
+
+      {/* Professors */}
+      {loading ? (
+        <div className="space-y-3">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <div key={i} className="h-20 rounded-xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 animate-pulse" />
+          ))}
         </div>
-      )}
+      ) : visibleGroups.length === 0 ? (
+        <div className="text-center py-14 rounded-xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400">
+          <GraduationCap size={32} className="mx-auto mb-2" />
+          {q ? "No professors or students match your search." : "No professors yet."}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {visibleGroups.map((g) => {
+            const open = expanded.has(g.key) || q.length > 0;
+            const joined = g.students.filter((s) => s.is_activated).length;
+            return (
+              <div key={g.key} className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
+                <button
+                  onClick={() => toggle(g.key)}
+                  aria-expanded={open}
+                  className="w-full flex items-center gap-4 p-4 sm:p-5 text-left hover:bg-gray-50 dark:hover:bg-gray-900/40 transition-colors"
+                >
+                  <span className="flex items-center justify-center w-11 h-11 rounded-full bg-blue-600 text-white font-semibold flex-shrink-0">
+                    {g.name.slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="flex-1 min-w-0">
+                    <span className="block font-semibold text-gray-900 dark:text-gray-100 truncate">{g.name}</span>
+                    <span className="block text-sm text-gray-600 dark:text-gray-400 truncate">
+                      @{g.username}{g.email ? ` · ${g.email}` : ""}
+                    </span>
+                  </span>
+                  <span className="hidden sm:flex gap-5 text-sm text-gray-600 dark:text-gray-400 flex-shrink-0">
+                    <span><strong className="text-gray-900 dark:text-gray-100">{g.assessments.length}</strong> assessments</span>
+                    <span><strong className="text-gray-900 dark:text-gray-100">{g.students.length}</strong> students</span>
+                    <span><strong className="text-gray-900 dark:text-gray-100">{joined}</strong> joined</span>
+                  </span>
+                  {open ? <ChevronDown size={20} className="text-gray-400 flex-shrink-0" /> : <ChevronRight size={20} className="text-gray-400 flex-shrink-0" />}
+                </button>
 
-      {/* ── Students tab ─────────────────────────────────────────────────────── */}
-      {tab === "students" && (
-        <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row gap-3">
-            {/* Assessment filter */}
-            <select
-              value={filterAssessment}
-              onChange={(e) => setFilterAssessment(e.target.value)}
-              className="border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
-            >
-              <option value="">All assessments</option>
-              {assessments.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name} (@{a.publisher_username})
-                </option>
-              ))}
-            </select>
-
-            {/* Search */}
-            <div className="relative">
-              <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-              <input
-                value={studentSearch}
-                onChange={(e) => setStudentSearch(e.target.value)}
-                className="pl-9 pr-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 w-64"
-                placeholder="Search code, username, assessment…"
-              />
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
-            <table className="w-full text-sm">
-              <thead className="bg-gray-50 dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700">
-                <tr>
-                  <th className="text-left px-4 py-3 font-medium text-gray-600 dark:text-gray-400">Student Code</th>
-                  <th className="text-left px-4 py-3 font-medium text-gray-600 dark:text-gray-400">Assessment</th>
-                  <th className="text-left px-4 py-3 font-medium text-gray-600 dark:text-gray-400">Publisher</th>
-                  <th className="text-left px-4 py-3 font-medium text-gray-600 dark:text-gray-400">Activated</th>
-                  <th className="text-left px-4 py-3 font-medium text-gray-600 dark:text-gray-400">Submissions</th>
-                  <th className="text-left px-4 py-3 font-medium text-gray-600 dark:text-gray-400">Enrolled</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                {loadingS ? (
-                  Array.from({ length: 5 }).map((_, i) => (
-                    <tr key={i}>
-                      <td colSpan={6} className="px-4 py-3">
-                        <div className="h-4 bg-gray-100 dark:bg-gray-800 rounded animate-pulse" />
-                      </td>
-                    </tr>
-                  ))
-                ) : filteredStudents.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="text-center py-12 text-gray-400">
-                      <Users size={32} className="mx-auto mb-2" />
-                      No students found.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredStudents.map((s) => (
-                    <tr key={s.id} className="hover:bg-gray-50 dark:hover:bg-gray-900/50">
-                      <td className="px-4 py-3 font-mono text-gray-900 dark:text-gray-100">{s.student_code}</td>
-                      <td className="px-4 py-3 text-gray-700 dark:text-gray-300">{s.assessment_name}</td>
-                      <td className="px-4 py-3 text-gray-500 dark:text-gray-400">@{s.publisher_username}</td>
-                      <td className="px-4 py-3">
-                        {s.is_activated ? (
-                          <span className="inline-flex items-center gap-1 text-green-700 dark:text-green-400 text-xs font-medium">
-                            <CheckCircle size={13} />
-                            {s.user_username ? `@${s.user_username}` : "Yes"}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-gray-400 text-xs">
-                            <XCircle size={13} />
-                            Pending
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-gray-600 dark:text-gray-400">{s.submission_count}</td>
-                      <td className="px-4 py-3 text-gray-500 dark:text-gray-400 text-xs">
-                        {new Date(s.created_at).toLocaleDateString()}
-                      </td>
-                    </tr>
-                  ))
+                {open && (
+                  <div className="border-t border-gray-200 dark:border-gray-700">
+                    {g.students.length === 0 ? (
+                      <p className="px-5 py-6 text-sm text-gray-500 dark:text-gray-400">
+                        {g.assessments.length === 0 ? "No assessments yet." : "No students yet."}
+                      </p>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-sm">
+                          <thead className="bg-gray-50 dark:bg-gray-900 text-gray-600 dark:text-gray-400">
+                            <tr>
+                              <th className="text-left px-5 py-3 font-medium">Student code</th>
+                              <th className="text-left px-5 py-3 font-medium">Account</th>
+                              <th className="text-left px-5 py-3 font-medium">Assessment</th>
+                              <th className="text-left px-5 py-3 font-medium">Joined on</th>
+                              <th className="text-left px-5 py-3 font-medium">Exam taken</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
+                            {g.students.map((s) => (
+                              <tr key={s.id}>
+                                <td className="px-5 py-3 font-mono text-gray-900 dark:text-gray-100 whitespace-nowrap">{s.student_code}</td>
+                                <td className="px-5 py-3 whitespace-nowrap">
+                                  {s.user_username ? (
+                                    <span className="text-gray-700 dark:text-gray-300">@{s.user_username}</span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 text-gray-400"><Clock size={13} /> Not joined yet</span>
+                                  )}
+                                </td>
+                                <td className="px-5 py-3 text-gray-700 dark:text-gray-300">{s.assessment_name}</td>
+                                <td className="px-5 py-3 text-gray-600 dark:text-gray-400 whitespace-nowrap">{formatDate(s.activation_date)}</td>
+                                <td className="px-5 py-3 whitespace-nowrap">
+                                  {s.submission_count > 0 ? (
+                                    <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium"><CheckCircle size={14} /> Yes</span>
+                                  ) : (
+                                    <span className="text-gray-400">Not yet</span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
                 )}
-              </tbody>
-            </table>
-          </div>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

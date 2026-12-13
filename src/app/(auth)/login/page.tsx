@@ -5,6 +5,7 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
+import { roleHome } from '@/lib/roleHome';
 import { Eye, EyeOff, LogIn } from 'lucide-react';
 
 function LoginForm() {
@@ -28,9 +29,7 @@ function LoginForm() {
         router.push(redirectParam);
         return;
       }
-      if (user.role === 'admin') router.push('/admin/dashboard');
-      else if (user.role === 'subscriber') router.push('/subscriber/marketplace');
-      else router.push('/publisher/dashboard');
+      router.push(roleHome(user.role));
     }
   }, [isAuthenticated, isLoading, user, router, searchParams]);
 

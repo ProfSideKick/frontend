@@ -10,10 +10,8 @@ export default function ConditionalHeader() {
   const pathname = usePathname() ?? '';
 
   const hasSidebar = SIDEBAR_PREFIXES.some((p) => pathname.startsWith(p));
-  const isTeachingRun =
-    pathname.includes('/sessions/') && pathname.includes('/run/');
 
-  if (hasSidebar || isTeachingRun) return null;
+  if (hasSidebar) return null;
 
   return <NavigationHeader />;
 }
