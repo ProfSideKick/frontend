@@ -7,8 +7,8 @@
 // session.close. No Responses delegation, no second model.
 
 import {
-  DEFAULT_CUES, TranscriptIntentBuffer, matchAssistantCue, matchStudentCommand, resolveSlide,
-  type IntentMatch, type SlideIntent,
+  DEFAULT_CUES, TranscriptIntentBuffer, matchAssistantCue, matchDelegatedSlideRequest, matchStudentCommand,
+  resolveSlide, type IntentMatch, type SlideIntent,
 } from "./slideIntent.ts";
 import { UnmuteGate, type UnmuteReason } from "./unmuteGate.ts";
 import { SpeakingGate } from "./speaking.ts";
@@ -89,6 +89,8 @@ export class LiveTeachingController {
   // Fix 1: nudge the assistant if a silence drags on (it waits for answers indefinitely).
   private nudgeTimer: ReturnType<typeof setTimeout> | null = null;
   private nudged = false;
+  // The student's recent words (for slide requests that arrive as a delegation).
+  private recentInput: Array<{ text: string; at: number }> = [];
   private turn = { who: "" as "" | "assistant" | "user", n: 0, lastAt: { assistant: -Infinity, user: -Infinity } };
   private closeWaiters: Array<(ok: boolean) => void> = [];
   private lastSessionInfo: { reason?: string; usage?: unknown } = {};
@@ -174,6 +176,7 @@ export class LiveTeachingController {
     if (!delta) return;
     this.clearNudge();
     this.nudged = false;
+    this.rememberInput(delta);
     const turn = this.nextTurn("user");
     this.h.userCaption(delta, turn.id, turn.isNew);
     if (!this.userSpeaking) {
@@ -226,12 +229,45 @@ export class LiveTeachingController {
     if (ev.type === "session.instructions.appended") this.gate.onAck(id, ev.end_ms);
   }
 
+  private rememberInput(delta: string): void {
+    const now = this.now();
+    this.recentInput.push({ text: delta, at: now });
+    this.recentInput = this.recentInput.filter((x) => now - x.at <= this.tuning.delegationLookbackMs);
+  }
+
   private onDelegation(ev: LiveEvent): void {
     const d = ev.delegation ?? {};
     this.h.log(`delegation ${d.id} target=${d.target} offset_ms=${ev.offset_ms}`, ev);
     if (d.target !== "client" || !d.id) return;
     // One silent append both suppresses the automatic acknowledgment and resolves the request.
-    this.append("session.thinking.append", d.id, this.tuning.delegationReply);
+    this.append("session.thinking.append", d.id, this.delegationReply());
+  }
+
+  /** Live test 3: the model delegates slide requests that matcher A missed. Handle them here. */
+  private delegationReply(): string {
+    const now = this.now();
+    const words = this.recentInput.filter((x) => now - x.at <= this.tuning.delegationLookbackMs).map((x) => x.text).join("");
+    const hit = words ? matchDelegatedSlideRequest(words) : null;
+    const slides = this.h.slides();
+    const current = this.h.currentSlide();
+    const title = (i: number) => slides[i]?.title || "Untitled";
+    if (!hit) return this.tuning.delegationReply;
+    const last = this.lastMove;
+    if (last && last.source === "A" && now - last.at < this.tuning.crossSuppressMs) {
+      this.h.log(`delegation: slide request "${hit.matched}" already handled by matcher A`);
+      return `Done: the app already moved to slide ${current + 1} ("${title(current)}"). Continue teaching it.`;
+    }
+    const target = resolveSlide(hit.intent, current, slides.length);
+    if (target === null) {
+      const n = hit.intent.kind === "goto" ? hit.intent.slide : null;
+      if (n === current + 1) return `The student is already on slide ${n} ("${title(current)}"). Continue with it.`;
+      return `That slide doesn't exist: the deck has ${slides.length} slides and the student is on slide ${current + 1}. Tell the student briefly.`;
+    }
+    this.lastMove = { source: "A", at: now };
+    this.h.applySlide(target, "student");
+    this.h.log(`slide ${current + 1} -> ${target + 1} by delegation ("${hit.matched}")`);
+    this.sendContext(target, current, "student");
+    return `Done: the app moved to slide ${target + 1} ("${title(target)}"). Continue teaching it.`;
   }
 
   private onError(ev: LiveEvent): void {

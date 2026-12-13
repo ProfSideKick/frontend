@@ -21,10 +21,22 @@ const NUMBER_WORDS: Record<string, number> = {
   seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
 };
 
+const ORDINAL_WORDS: Record<string, number> = {
+  first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10,
+  eleventh: 11, twelfth: 12, thirteenth: 13, fourteenth: 14, fifteenth: 15, sixteenth: 16,
+  seventeenth: 17, eighteenth: 18, nineteenth: 19, twentieth: 20,
+};
+
+/** "4", "four", "4th", "fourth" -> 4 */
 export function parseSlideNumber(token: string): number | null {
   if (/^\d{1,3}$/.test(token)) return parseInt(token, 10);
-  return NUMBER_WORDS[token] ?? null;
+  const ord = /^(\d{1,3})(?:st|nd|rd|th)$/.exec(token);
+  if (ord) return parseInt(ord[1], 10);
+  return NUMBER_WORDS[token] ?? ORDINAL_WORDS[token] ?? null;
 }
+
+const ORDINAL = "(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|\\d{1,3}(?:st|nd|rd|th))";
+const ASK = "(?:go|jump|skip|move|switch|take me|back|show me|show|see|open|bring up|pull up|look at|put up)";
 
 /** Lowercase, drop apostrophes ("let's" -> "lets"), punctuation -> space, collapse spaces. */
 export function normalizeTranscript(text: string): string {
@@ -45,7 +57,9 @@ interface Rule {
 // Matcher A. Deliberately narrow: false moves are worse than a missed command,
 // because the student can always say it again or press the button.
 const STUDENT_RULES: Rule[] = [
-  { name: "goto", kind: "goto", re: /\b(?:go|jump|skip|move|switch|take me|back)(?: back)? to (?:the )?slide (?:number )?([a-z0-9]+)\b/ },
+  { name: "goto", kind: "goto", re: new RegExp(`\\b${ASK}(?: back)?(?: to| at)? (?:the )?slide (?:number )?([a-z0-9]+)\\b`) },
+  // "show me the fourth slide", "go to the 4th slide" (live test 3: the model delegated this one)
+  { name: "goto-ordinal", kind: "goto", re: new RegExp(`\\b${ASK}(?: back)?(?: to| at)? (?:the )?(${ORDINAL}) (?:slide|one)\\b`) },
   { name: "next", kind: "next", re: /\b(?:next|following) slide\b/ },
   { name: "forward", kind: "next", re: /\b(?:go|move|slide) forward\b/ },
   { name: "previous", kind: "previous", re: /\b(?:previous|prior) slide\b/ },
@@ -110,6 +124,41 @@ export function matchRules(text: string, rules: Rule[], opt: MatchOptions = {}):
 
 export function matchStudentCommand(text: string, opt: MatchOptions = {}): IntentMatch | null {
   return matchRules(text, STUDENT_RULES, { ...opt, guards: true });
+}
+
+// Looser rules, used only when GPT-Live delegates a request to the app: the model has already
+// decided the student wants something from the app, so a bare "the fourth slide" is enough.
+const DELEGATED_RULES: Rule[] = [
+  ...STUDENT_RULES,
+  { name: "slide-n", kind: "goto", re: /\bslide (?:number )?([a-z0-9]+)\b/ },
+  { name: "ordinal-slide", kind: "goto", re: new RegExp(`\\b(${ORDINAL}) slide\\b`) },
+  { name: "next-one", kind: "next", re: /\bnext one\b/ },
+  { name: "previous-one", kind: "previous", re: /\b(?:previous|last) one\b/ },
+];
+
+/** Slide intent in the student's recent words, for a client delegation. Takes the LAST match. */
+export function matchDelegatedSlideRequest(text: string): IntentMatch | null {
+  let best: IntentMatch | null = null;
+  let bestAt = -1;
+  const norm = normalizeTranscript(text);
+  for (const rule of DELEGATED_RULES) {
+    const re = new RegExp(rule.re.source, "g");
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(norm))) {
+      const before = norm.slice(0, m.index);
+      if (NEGATION_BEFORE.test(before)) continue;
+      if (m.index < bestAt) continue;
+      if (rule.kind === "goto") {
+        const n = parseSlideNumber(m[1]);
+        if (n === null) continue;
+        best = { intent: { kind: "goto", slide: n }, rule: rule.name, matched: m[0] };
+      } else {
+        best = { intent: { kind: rule.kind } as SlideIntent, rule: rule.name, matched: m[0] };
+      }
+      bestAt = m.index;
+    }
+  }
+  return best;
 }
 
 export function matchAssistantCue(text: string, cues: CueConfig = DEFAULT_CUES, opt: MatchOptions = {}): IntentMatch | null {

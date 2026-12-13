@@ -71,3 +71,35 @@ test("resolveSlide clamps and ignores no-ops", () => {
   assert.equal(resolveSlide({ kind: "goto", slide: 9 }, 0, 5), null);
   assert.equal(resolveSlide({ kind: "goto", slide: 1 }, 0, 5), null);
 });
+
+// ---------------------------------------------------------------- live test 3: ordinals + delegated requests
+import { matchDelegatedSlideRequest, parseSlideNumber } from "../src/lib/live/slideIntent.ts";
+
+test("ordinals and more phrasings for matcher A", () => {
+  assert.equal(parseSlideNumber("fourth"), 4);
+  assert.equal(parseSlideNumber("4th"), 4);
+  assert.equal(parseSlideNumber("twelfth"), 12);
+  const cases = {
+    "Can you show me the fourth slide?": "goto:4",
+    "go to the 4th slide please": "goto:4",
+    "could we look at the second one": "goto:2",
+    "show me slide 3 ": "goto:3",
+    "can we switch to slide number five.": "goto:5",
+  };
+  for (const [text, want] of Object.entries(cases)) {
+    assert.equal(kind(matchStudentCommand(text, { final: true })), want, text);
+  }
+  for (const text of ["what's on the fourth slide", "the first slide was boring", "I liked the third one", "don't show me the fourth slide"]) {
+    assert.equal(matchStudentCommand(text, { final: true }), null, text);
+  }
+});
+
+test("delegated slide requests: looser, last mention wins, negation respected", () => {
+  const k = (t) => kind(matchDelegatedSlideRequest(t));
+  assert.equal(k(" The fourth slide, please?"), "goto:4");
+  assert.equal(k(" What about slide number two"), "goto:2");
+  assert.equal(k(" Slide two. Actually, slide three."), "goto:3");
+  assert.equal(k(" Can we do the next one?"), "next");
+  assert.equal(k(" not the fourth slide"), null);
+  assert.equal(k(" What's the weather like?"), null);
+});

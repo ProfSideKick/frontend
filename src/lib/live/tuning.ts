@@ -30,8 +30,11 @@ export interface LiveTuning {
   captionTurnGapMs: number;
   /** Phase 2: wait this long for session.closed after session.close. */
   closeTimeoutMs: number;
-  /** Delegations (client mode) are answered with this silent context; it also suppresses the auto-ack. */
+  /** Delegations (client mode) that aren't slide requests are answered with this silent context
+   *  (it also suppresses the auto-ack). Slide requests are handled by the app instead. */
   delegationReply: string;
+  /** How far back to look in the student's words for a slide request when a delegation arrives. */
+  delegationLookbackMs: number;
   /** Max chars of slide content sent per thinking.append (limit is 500 tokens). */
   slideContextMaxChars: number;
 }
@@ -53,6 +56,7 @@ export const LIVE_TUNING: LiveTuning = {
   captionTurnGapMs: 1500,
   closeTimeoutMs: 15000,
   delegationReply:
-    "No app lookup is available in this class. Answer from the slides and your own knowledge, or tell the student you can't check that.",
+    "No app lookup is available in this class. Answer from the slides and your own knowledge, or tell the student you can't check that. If the student wanted a different slide, ask which slide number; never ask them to change the slide themselves.",
+  delegationLookbackMs: 12000,
   slideContextMaxChars: 1800,
 };

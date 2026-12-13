@@ -364,3 +364,56 @@ test("fix 1: idle nudge after 9 s of silence, once, cancelled by student speech"
   c.advance(9000);
   assert.equal(h.sent.length, 1, "student speech cancelled the pending nudge");
 });
+
+// ---------------------------------------------------------------- live test 3: slide requests arriving as delegations
+import { WordAssembler } from "../src/lib/live/wordAssembler.ts";
+
+const delegate = (h, id = "item_1") =>
+  h.ctl.handleEvent({ type: "session.delegation.created", offset_ms: 1, delegation: { id, type: "delegation", target: "client" } });
+
+test("delegation after a slide request matcher A missed: the app moves the slide and says so", () => {
+  const c = clock(); const h = harness(c, { idleNudgeMs: 0 }); h.start(); h.sent.length = 0;
+  h.ctl.handleEvent({ type: "session.input_transcript.delta", delta: " The third slide," });
+  h.ctl.handleEvent({ type: "session.input_transcript.delta", delta: " please?" });
+  c.advance(500);
+  assert.deepEqual(h.applied, [], "matcher A alone does not move on a bare 'the third slide'");
+  delegate(h);
+  assert.deepEqual(h.applied, [[2, "student"]]);
+  const reply = h.sent.find((e) => e.delegation_id === "item_1");
+  assert.match(reply.content, /^Done: the app moved to slide 3 \("Light reactions"\)/);
+  assert.ok(h.sent.some((e) => e.delegation_id === null && /^Current slide: 3 of 3/.test(e.content)), "context sent");
+});
+
+test("delegation right after matcher A moved: no second move", () => {
+  const c = clock(); const h = harness(c, { idleNudgeMs: 0 }); h.start(); h.sent.length = 0;
+  h.ctl.handleEvent({ type: "session.input_transcript.delta", delta: " Can you show me the second slide?" });
+  assert.deepEqual(h.applied, [[1, "student"]]);
+  c.advance(800);
+  delegate(h);
+  assert.deepEqual(h.applied, [[1, "student"]]);
+  assert.match(h.sent.find((e) => e.delegation_id === "item_1").content, /already moved to slide 2/);
+});
+
+test("delegation: slide that doesn't exist, and a request that isn't about slides", () => {
+  const c = clock(); const h = harness(c, { idleNudgeMs: 0 }); h.start(); h.sent.length = 0;
+  h.ctl.handleEvent({ type: "session.input_transcript.delta", delta: " the ninth slide please" });
+  delegate(h, "d1");
+  assert.match(h.sent.find((e) => e.delegation_id === "d1").content, /doesn't exist: the deck has 3 slides/);
+  c.advance(15000); // older words fall out of the 12 s lookback
+  h.ctl.handleEvent({ type: "session.input_transcript.delta", delta: " what's the weather" });
+  delegate(h, "d2");
+  const r = h.sent.find((e) => e.delegation_id === "d2").content;
+  assert.match(r, /No app lookup/);
+  assert.match(r, /never ask them to change the slide themselves/);
+  assert.deepEqual(h.applied, []);
+});
+
+test("WordAssembler keeps split words together", () => {
+  const w = new WordAssembler();
+  const out = [];
+  for (const d of [" So,", " photos", "ynthesis", " happens", " in", " chloroplast", "s", "."]) out.push(w.push(d));
+  out.push(w.flush());
+  assert.equal(out.join(""), " So, photosynthesis happens in chloroplasts.");
+  assert.ok(!out.some((x) => x === " photos"), "never emits half a word");
+  assert.deepEqual(out.filter(Boolean), [" So,", " photosynthesis", " happens", " in", " chloroplasts."]);
+});

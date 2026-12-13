@@ -14,6 +14,7 @@ import { isLiveModel } from "@/lib/voiceEngines";
 import { LiveTeachingController } from "@/lib/live/liveController";
 import { createLiveConnection, sendLiveSideband, releaseLiveSession, LiveConnectError } from "@/lib/live/liveConnection";
 import { createAnalyserDetector, type AnalyserDetector } from "@/lib/live/speaking";
+import { WordAssembler } from "@/lib/live/wordAssembler";
 
 //import AvatarDisplay from "./AvatarDisplay";
 import { TalkingHead } from "../AvatarIntegration/talkinghead.mjs";
@@ -119,6 +120,9 @@ export default function TeachingInterface({ classSession, onEndSession, sessionR
   /** Buffer for transcript deltas; flushed to speakFromTranscript every THROTTLE_MS */
   const pendingTranscriptBufferRef = useRef("");
   const pendingFlushTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** GPT-Live: holds the unfinished last word ("photos" + "ynthesis") until it completes */
+  const liveWordsRef = useRef(new WordAssembler());
+  const liveWordTailTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const SPEAK_FROM_TRANSCRIPT_THROTTLE_MS = 0; //60 before
 
 
@@ -812,6 +816,9 @@ export default function TeachingInterface({ classSession, onEndSession, sessionR
   };
 
   const stopAvatarSpeech = () => {
+    liveWordsRef.current.reset();
+    if (liveWordTailTimerRef.current) clearTimeout(liveWordTailTimerRef.current);
+    liveWordTailTimerRef.current = null;
     const head = talkingHeadRef.current;
     if (head && typeof head.stopVisemeAnimations === "function") head.stopVisemeAnimations();
     pendingTranscriptBufferRef.current = "";
@@ -856,7 +863,7 @@ export default function TeachingInterface({ classSession, onEndSession, sessionR
         isNew ? addTranscriptMessage(id, "assistant", delta) : updateTranscriptMessage(id, delta, true),
       userCaption: (delta, id, isNew) =>
         isNew ? addTranscriptMessage(id, "user", delta) : updateTranscriptMessage(id, delta, true),
-      assistantLipsync: (delta) => feedAvatarTranscript(delta),
+      assistantLipsync: (delta) => feedLiveLipsync(delta),
       speakingChanged: (who, speaking) => (who === "assistant" ? setIsAISpeaking(speaking) : setIsUserSpeaking(speaking)),
       sessionStarted: () => {
         setLiveNotice(null);
@@ -1903,15 +1910,22 @@ export default function TeachingInterface({ classSession, onEndSession, sessionR
   // Transcript text -> TalkingHead visemes (buffered, with pauses at punctuation).
   // Used by Realtime (response.output_audio_transcript.delta) and GPT-Live
   // (session.output_transcript.delta, released while the assistant is audible).
-  const feedAvatarTranscript = (rawDelta: string) => {
-    const raw = (rawDelta || "").trim();
+  const feedAvatarTranscript = (rawDelta: string, joinRaw = false) => {
+    // GPT-Live (joinRaw): deltas carry their own spacing and can split words ("photos"+"ynthesis"),
+    // so append them as-is. Realtime keeps its original word-by-word handling below.
+    if (joinRaw && rawDelta) {
+      pendingTranscriptBufferRef.current += rawDelta;
+    }
+    const raw = joinRaw ? "" : (rawDelta || "").trim();
     // if (!raw || /^[\s.,:;!?'"-]+$/.test(raw)) return;
     // const normalized = raw.replace(/\s+/g, " ");
     // pendingTranscriptBufferRef.current += (pendingTranscriptBufferRef.current ? " " : "") + normalized;
     // BUFFER FOR PAUSES FOR AVATAR LIPSYNC
     const isPunctuationOnly = /^[\s.,:;!?'"-]+$/.test(raw);
-    if (!raw) return;
-    if (isPunctuationOnly) {
+    if (!raw && !joinRaw) return;
+    if (joinRaw) {
+      // already appended above
+    } else if (isPunctuationOnly) {
       // Attach directly to end of buffer without a space: "Hello" + "," → "Hello,"
       pendingTranscriptBufferRef.current += raw;
     } else {
@@ -1963,6 +1977,22 @@ export default function TeachingInterface({ classSession, onEndSession, sessionR
           injectSilentPause(head, CLAUSE_PAUSE_MS);
         }
       }, SPEAK_FROM_TRANSCRIPT_THROTTLE_MS);
+    }
+  };
+
+  // GPT-Live: transcript deltas can split words, so only whole words go to the avatar.
+  // The unfinished tail waits for the next delta, or 300 ms.
+  const feedLiveLipsync = (delta: string) => {
+    if (liveWordTailTimerRef.current) clearTimeout(liveWordTailTimerRef.current);
+    liveWordTailTimerRef.current = null;
+    const words = liveWordsRef.current.push(delta);
+    if (words) feedAvatarTranscript(words, true);
+    if (liveWordsRef.current.pending) {
+      liveWordTailTimerRef.current = setTimeout(() => {
+        liveWordTailTimerRef.current = null;
+        const tail = liveWordsRef.current.flush();
+        if (tail.trim()) feedAvatarTranscript(tail, true);
+      }, 300);
     }
   };
 
