@@ -48,7 +48,8 @@ interface AISettingsProps {
 // Model and voice options live in src/lib/voiceEngines.ts (Realtime + GPT-Live)
 
 export default function AISettings({ sessionId, onClose, onSaved }: AISettingsProps) {
-  const { token } = useAuth();
+  // AuthContext always exposes token: null (since bb2e875); fetch a fresh one like ClassCreation does.
+  const { getToken } = useAuth();
   const [settings, setSettings] = useState({
     model: DEFAULT_REALTIME_MODEL,
     voice: "alloy",
@@ -240,6 +241,7 @@ export default function AISettings({ sessionId, onClose, onSaved }: AISettingsPr
 
     try {
       // Check if user is authenticated
+      const token = await getToken();
       if (!token) {
         throw new Error('Authentication required');
       }
