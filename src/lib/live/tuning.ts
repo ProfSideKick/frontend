@@ -1,5 +1,5 @@
 // GPT-Live tuning knobs (Phases 3-5). Change here; nothing else hard-codes these.
-// See docs/gpt-live-plan.md in the backend repo for what each one is for.
+// Each field's comment says what it controls and which live test set its value.
 
 export interface LiveTuning {
   /** Phase 4: after the instructions ack, unmute once the remote audio was silent this long. */

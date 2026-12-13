@@ -1,6 +1,6 @@
 "use client";
 
-// GPT-Live Phase 0 spike (dev only). Tests from docs/gpt-live-plan.md (backend repo):
+// GPT-Live Phase 0 spike (dev only). What it checks:
 //  1. session starts with delegation omitted vs {type:"client"}; session.started; audio; both transcripts
 //  2. matcher A (student command) and matcher B (assistant cue); thinking.append ack over the data channel
 //  3. client delegation: ack suppression + commentary.append over the data channel (sideband fallback)
